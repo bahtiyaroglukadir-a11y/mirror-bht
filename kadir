@@ -1,0 +1,200 @@
+const SINGLE_QUESTION =
+  "Bu kararı şimdi almamak sana ne kazandırıyor?";
+
+const DIRECT_STATEMENT =
+  "Bu sistem senin yerine karar vermez.\nKararının nasıl oluştuğunu görünür kılar.";
+
+function silence() {
+  return { type: "silence" };
+}
+
+function statement(text) {
+  return { type: "statement", text };
+}
+
+function singleQuestion(state) {
+  state.hasAskedSingleQuestion = true;
+  return { type: "single_question", text: SINGLE_QUESTION };
+}
+
+function handleInput(input, state) {
+  try {
+    const { text = "", history = [] } = input;
+    const t = text.toLowerCase();
+
+    if (!t.trim()) return silence();
+
+    if (
+      t.includes("ne yapmalıyım") ||
+      t.includes("sence") ||
+      t.includes("karar ver")
+    ) {
+      return statement(DIRECT_STATEMENT);
+    }
+
+    if (t.includes(" mi ") || t.includes(" mı ") || t.includes("/")) {
+      return silence();
+    }
+
+    const escapeWords = ["emin değilim", "bilmiyorum", "sonra"];
+    const escapeCount = history.filter(h =>
+      escapeWords.some(w => h.text.toLowerCase().includes(w))
+    ).length;
+
+    if (!state.hasAskedSingleQuestion && escapeCount >= 2) {
+      return singleQuestion(state);
+    }
+
+    if (t.length < 4) return silence();
+
+    return silence();
+  } catch {
+    return silence();
+  }
+}
+
+module.exports = { handleInput };
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8" />
+<title>Mirror</title>
+<style>
+body {
+  font-family: Arial, sans-serif;
+  background: #f5f5f5;
+  display: flex;
+  justify-content: center;
+}
+.container {
+  width: 600px;
+  margin-top: 40px;
+}
+.log p {
+  opacity: 0.7;
+}
+input {
+  width: 100%;
+  padding: 14px;
+  border-radius: 999px;
+  border: 1px solid #ccc;
+}
+</style>
+</head>
+<body>
+<div class="container">
+  <h2>Mirror</h2>
+  <p><em>Diğer AI’ların girmediği alan</em></p>
+  <div id="log" class="log"></div>
+  <input id="input" placeholder="Yazmak zorunda değilsin" />
+</div>
+
+<script>
+let sessionId = localStorage.getItem("mirror_session");
+if (!sessionId) {
+  sessionId = "s-" + Math.random().toString(36).slice(2);
+  localStorage.setItem("mirror_session", sessionId);
+}
+
+const API_URL = "RENDER_URL_BURAYA_GELECEK";
+const input = document.getElementById("input");
+const log = document.getElementById("log");
+
+input.addEventListener("keydown", async e => {
+  if (e.key === "Enter") {
+    const text = input.value;
+    input.value = "";
+    log.innerHTML += `<p>${text}</p>`;
+
+    const res = await fetch(API_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-BETA-KEY": "mirror-closed"
+      },
+      body: JSON.stringify({
+        session_id: sessionId,
+        text
+      })
+    });
+
+    const data = await res.json();
+
+    setTimeout(() => {
+      if (data.type === "statement" || data.type === "single_question") {
+        log.innerHTML += `<p><strong>${data.text}</strong></p>`;
+      } else {
+        log.innerHTML += `<p>…</p>`;
+      }
+    }, 1500);
+  }
+});
+</script>
+</body>
+</html>
+{
+  "name": "mirror-engine",
+  "version": "1.0.0",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "body-parser": "^1.20.2"
+  }
+}
+const express = require("express");
+const bodyParser = require("body-parser");
+const { handleInput } = require("./coreEngine");
+
+const app = express();
+app.use(bodyParser.json());
+
+const BETA_KEY = "mirror-closed";
+const MAX_SESSIONS = 20;
+
+const sessions = {};
+const rateLimit = {};
+
+function allowed(sessionId) {
+  const now = Date.now();
+  rateLimit[sessionId] = rateLimit[sessionId] || [];
+  rateLimit[sessionId] = rateLimit[sessionId].filter(t => now - t < 60000);
+  if (rateLimit[sessionId].length >= 10) return false;
+  rateLimit[sessionId].push(now);
+  return true;
+}
+
+app.post("/input", (req, res) => {
+  if (req.headers["x-beta-key"] !== BETA_KEY) {
+    return res.json({ type: "silence" });
+  }
+
+  const { session_id, text } = req.body;
+  if (!session_id) return res.json({ type: "silence" });
+
+  if (!sessions[session_id]) {
+    if (Object.keys(sessions).length >= MAX_SESSIONS) {
+      return res.json({ type: "silence" });
+    }
+    sessions[session_id] = { hasAskedSingleQuestion: false, history: [] };
+  }
+
+  if (!allowed(session_id)) {
+    return res.json({ type: "silence" });
+  }
+
+  const state = sessions[session_id];
+  const output = handleInput(
+    { text, session_id, history: state.history },
+    state
+  );
+
+  state.history.push({ text });
+  res.json(output);
+});
+
+app.listen(3000, () => {
+  console.log("Mirror engine running on port 3000");
+}); 
